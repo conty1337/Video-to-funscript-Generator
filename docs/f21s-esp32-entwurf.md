@@ -22,9 +22,33 @@ Grundlagen aus den Messungen: [Abschnitt „Messergebnisse“](#messergebnisse-g
 | JMC-Treiber per RS232 | (G) in Input 0x00..0x07 nichts Sensor-artiges; (G) am Motor nur PUL/DIR/ENA und RS232 bekannt | **kein Endschalter-Eingang bekannt.** prüfen: Home-/Referenzeingang laut Datenblatt? |
 | separater Eingang am ESP32 | (V) Gabellichtschranke an 3-poliger Klemme (−, Signal, +) der Platine | **empfohlen:** Sensorsignal über Optokoppler einlesen |
 
-Zuerst messen, ohne umzuklemmen (Platine an, Multimeter an der Sensorklemme):
-1. Spannung + gegen −  -> Sensorversorgung (5/12/24 V?)
-2. Signal gegen −, Lichtschranke frei und unterbrochen -> NPN, PNP oder Push-Pull, Pegel
+### Bisherige Messungen an der Lichtschranke (XHZY-40-Platine eingeschaltet, nichts umgeklemmt)
+
+| Messung | Ergebnis |
+|---|---|
+| Rot gegen Gelb/Grün | 1,2146 V (G) |
+| Schwarz gegen Gelb/Grün, Licht unterbrochen | ca. 4,97 V (G) |
+| Schwarz gegen Gelb/Grün, Licht frei | ca. 0,1685 V (G) |
+| Gelb und Grün | beide Masse (G) |
+
+Deutung (V, plausibel, nicht bestätigt): **keine fertige Sensorplatine mit Versorgung, sondern eine
+„nackte“ Gabellichtschranke** (IR-LED + Fototransistor), beschaltet von der XHZY-40-Platine:
+- Rot = Anode der IR-LED; 1,21 V ist typisch für die Durchlassspannung einer IR-LED, der Vorwiderstand
+  sitzt dann auf der Platine. Es ist also **keine Versorgungsspannung** (die frühere Annahme
+  „5/12/24 V“ ist damit hinfällig).
+- Schwarz = Kollektor des Fototransistors mit Pull-up auf ca. 5 V auf der Platine; Gelb/Grün =
+  LED-Kathode und Emitter an Masse.
+- Pegel: **Licht frei -> ca. 0,17 V (low)**, **Licht unterbrochen -> ca. 4,97 V (high)**.
+
+Folgen für den ESP32 (V):
+- Das Signal ist ein 5-V-Signal: **nicht direkt** an einen ESP32-Eingang (nicht 5-V-tolerant).
+- Parallel mitlesen, solange die Platine angeschlossen ist: nur hochohmig und getrennt (z. B. über
+  Optokoppler oder Spannungsteiler/Komparator), damit die Platine nicht beeinflusst wird.
+- Ersetzt der ESP32 später die Platine, braucht er selbst einen LED-Vorwiderstand und einen Pull-up
+  für den Fototransistor (Werte noch offen).
+
+Noch offen: Welcher Zustand (frei/unterbrochen) entspricht der **unteren Endlage**? Wie weit liegt der
+Schaltpunkt über dem mechanischen Anschlag? (siehe offene Fragen)
 
 ---
 
@@ -195,12 +219,12 @@ definierter Strom über den Vorwiderstand. Zu klären vor einer Festlegung:
  START ──▶ Not-Aus frei? ──nein──▶ FEHLER
              │ja
              ▼
-   Lichtschranke schon aktiv? ──ja──▶ 10 mm langsam nach oben (5 mm/s)
-             │nein                         │
-             ▼◀────────────────────────────┘
-   langsam nach unten (5 mm/s), max. 150 mm Weg, max. 35 s
+   Lichtschranke meldet „unten“? ──ja──▶ 10 mm langsam nach oben (5 mm/s)
+             │nein                              │
+             ▼◀─────────────────────────────────┘
+   langsam nach unten (5 mm/s), max. Suchweg S_max (siehe unten), max. Zeit S_max / 5 mm/s + 2 s
              │
-   Sensor aktiv? ──nein (Weg/Zeit überschritten)──▶ FEHLER „Endschalter nicht gefunden“
+   Sensor meldet „unten“? ──nein (Weg/Zeit überschritten)──▶ FEHLER „Endschalter nicht gefunden“
              │ja
              ▼
    stoppen ▶ 3 mm nach oben ▶ sehr langsam (1 mm/s) nach unten bis Flanke
@@ -213,6 +237,20 @@ definierter Strom über den Vorwiderstand. Zu klären vor einer Festlegung:
              ▼
           BEREIT
 ```
+
+**Suchweg begrenzen (Korrektur):** Der frühere Wert „max. 150 mm“ war **unzulässig**: er ist länger
+als der gemessene mechanische Hub von 140 mm. Startet die Referenzfahrt oben und wird der Sensor nicht
+erkannt, würde der Antrieb gegen den unteren Anschlag fahren.
+- `S_max = Hub − Abstand Schaltpunkt über unterem Anschlag`, also **höchstens 140 mm**, sobald der
+  Abstand gemessen ist entsprechend weniger. Bis zur Messung gilt S_max **nicht** als freigegeben.
+- Da die Startposition vor dem Homing unbekannt ist, kann auch ein korrekter S_max am Anschlag enden,
+  wenn der Sensor ausfällt. Darum zusätzlich:
+  - Referenzfahrt nur mit niedriger Geschwindigkeit (5 mm/s, Feinsuche 1 mm/s)
+  - in Stufe 1 nur unter Aufsicht mit Hand am Not-Aus (der ESP32 sieht den Encoder nicht)
+  - in Stufe 2 Abbruch, sobald der Encoder einen Stillstand trotz Impulsen bzw. eine Soll/Ist-Abweichung
+    > 1 mm zeigt (Anschlag oder Blockade)
+- „Sensor wieder frei bei 2 mm“ setzt voraus, dass der Schaltpunkt unterhalb von 2 mm liegt. Das ist
+  **nicht bestätigt**; der Prüfschritt wird erst nach der Messung des Schaltpunkts festgelegt.
 
 ### Zustände
 
@@ -243,8 +281,10 @@ Ausgangsstufe und Eingänge des JSS57P2N:
 8. Stromaufnahme bei 36 V (Relais, Sicherung)
 
 Am Gerät messen (ohne Umbau):
-9. Sensorversorgung und Signalpegel der Lichtschranke (frei/unterbrochen)
-10. Lage der Lichtschranke zur mechanischen Endlage
+9. Lichtschranke: welcher Zustand (frei/unterbrochen) bedeutet „unten“? Vorwiderstand der IR-LED und
+   Pull-up des Fototransistors auf der XHZY-40-Platine (Werte)? (Pegel bereits gemessen, Abschnitt 1)
+10. Abstand des Schaltpunkts der Lichtschranke über dem unteren mechanischen Anschlag -> ergibt S_max
+    für die Referenzfahrt
 
 Stufe 2:
 11. Auswahl und Versorgung des isolierten RS232-Wandlers am ESP32
@@ -301,3 +341,12 @@ Bluetooth-Positionsmodell der Originalplatine (G, live3..live6, beide Richtungen
 
 Unverändert: alle Messwerte und bestätigten Erkenntnisse (Abschnitt „Messergebnisse“), Positionsverwaltung,
 Endschalter-Abschnitt, Referenzfahrt und Zustände.
+
+**Korrektur nach Prüfung (28.11.2026, 2. Runde)**
+8. Referenzfahrt: Suchweg „max. 150 mm“ als unzulässig gestrichen (länger als der 140-mm-Hub);
+   ersetzt durch `S_max ≤ 140 mm` abzüglich Schaltpunkt-Abstand, Zeitgrenze daraus abgeleitet,
+   zusätzliche Absicherung (langsam, Aufsicht in Stufe 1, Encoder-Abbruch in Stufe 2).
+   Prüfschritt „Sensor frei bei 2 mm“ als unbestätigt markiert.
+9. Lichtschranke: vorhandene Messwerte (Rot 1,2146 V; Schwarz 4,97 V unterbrochen / 0,1685 V frei;
+   Gelb/Grün Masse) ergänzt; Deutung als nackte Gabellichtschranke mit Beschaltung auf der Platine
+   (Vermutung); Annahme „Sensorversorgung 5/12/24 V“ entfernt; offene Fragen 9 und 10 angepasst.
