@@ -114,3 +114,13 @@ def test_search_scan_and_compare_read_only():
     b = scan.scan(bus, 0x0C, 0x21, (3,), 8, log=lambda *_: None)
     assert scan.changes(a, b) == [(3, 0x15, 210, 7)]
     assert {f[1] for f in drv.sent} <= {3, 4}        # nothing but read requests ever went out
+
+
+def test_unwrap_counts_revolutions():
+    """Live monitor: angle 0..3999 per revolution -> position over several revolutions."""
+    assert scan.angle_diff(10, 3990) == 20 and scan.angle_diff(3990, 10) == -20
+    total, prev = None, None
+    for angle in (10, 3967, 2000, 65, 3925, 2770):          # from the full-stroke log: down, wraps twice
+        total, prev = scan.unwrap(total, prev, angle), angle
+    assert total == 2770 - 2 * 4000                            # 10 -> -5230: 5240 counts travelled
+    assert scan.unwrap(None, None, 123) == 123

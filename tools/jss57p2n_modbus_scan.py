@@ -118,6 +118,19 @@ def changes(a: dict, b: dict) -> list[tuple]:
     return [(k[0], k[1], a[k], b[k]) for k in sorted(a) if k in b and a[k] != b[k]]
 
 
+def angle_diff(a: int, b: int, per_rev: int = 4000) -> int:
+    """Kürzester Weg von Winkel b nach a (Encoder 0..per_rev-1), mit Vorzeichen."""
+    return (a - b + per_rev // 2) % per_rev - per_rev // 2
+
+
+def unwrap(total: int | None, previous: int | None, angle: int, per_rev: int = 4000) -> int:
+    """Position über mehrere Umdrehungen: Winkel-Überläufe (3999 -> 0) mitzählen.
+    Gilt nur, wenn zwischen zwei Abfragen weniger als eine halbe Umdrehung liegt."""
+    if total is None or previous is None:
+        return angle
+    return total + angle_diff(angle, previous, per_rev)
+
+
 def signed16(v: int) -> int:
     return v - 0x10000 if v & 0x8000 else v
 
