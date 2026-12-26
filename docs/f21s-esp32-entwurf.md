@@ -103,19 +103,10 @@ Stufe 1 (zuerst)                                Stufe 2 (später)
   den Encoder autonom (greift auch, wenn PC oder USB ausfallen). Voraussetzung für Normalbetrieb.
 - App-Anbindung: TCode über USB (z. B. `L0500I200`), in der App schon vorhanden (Gerät-Fenster, Art „TCode“). ESP32 rechnet `L0` 0..9999 auf 2..138 mm um.
 
-### Option C: Fahren über Modbus statt PUL/DIR (H, ungetestet)
-
-Der Treiber hat laut Handbuch eine **eigene Fahrfunktion** mit Trapez-Rampen: Ziel (Parameter 26/27),
-Höchsttempo (24/25), Beschleunigung/Bremsen (20–23), absolut/inkrementell (29) und Befehl (28:
-1 Position, 2 Dauerlauf, 3 abbremsen, 4 sofort stopp); die Position zählt er in 30/31 mit.
-- Vorteil: **keine Ausgangsstufe, keine Signalwandler**; nur der isolierte RS232-Wandler (Stufe 2).
-  Absolute Positionen und Rampen macht der Treiber selbst.
-- Offen: ob ein neues Ziel während einer Fahrt sauber übernommen wird (für Funscripts nötig), wie
-  schnell Ziele bei 38400 Baud geschickt werden können, ob sich die Baudrate erhöhen lässt.
-- Benötigt **Schreibzugriffe** (Funktion 06/16). Bisher ist alles nur lesend; Schreibtests nur nach
-  eigener Freigabe, streng begrenzt, **nie Parameter 33 (Speichern) oder 34 (Werkseinstellung)**, vorher
-  alle Parameter sichern (Backup liegt als jss57_backup.csv vor).
-- Nicht gleichzeitig mit PUL/DIR der Originalplatine fahren.
+**Entscheidung:** gefahren wird über **PUL/DIR** (ESP32 erzeugt die Impulse, kann jederzeit umkehren
+und Hübe ändern). Die interne Modbus-Fahrfunktion des Treibers (Parameter 20–29, „Option C“) wird
+**nicht** verfolgt: sie plant jede Fahrt als feste Rampe, ein neues Ziel mitten in der Fahrt ist laut
+Handbuch nicht vorgesehen, und sie bräuchte Schreibzugriffe. Modbus bleibt **nur lesend** zur Überwachung.
 
 ### Pinbelegung ESP32-WROOM-32 (38 Pins)
 
@@ -309,9 +300,6 @@ Ausgangsstufe und Eingänge des JSS57P2N:
 6. ALM/PEND laut Handbuch vorhanden (offener Kollektor): am konkreten Motor vorhanden/beschaltet?
    Bezugspotential und maximaler Strom/Spannung der Ausgänge (nicht angegeben)
 7. ~~Home-/Referenzeingang~~ -> laut Handbuch keiner (H)
-12. DIP S1: bedeutet „unten“ = OFF? Dann 25 ms Impulsfilter statt 3 ms (V, aus 1600 Impulse/U abgeleitet)
-13. Option C (Fahren über Modbus): übernimmt der Treiber ein neues Ziel mitten in der Fahrt? Wie schnell
-    lassen sich Ziele bei 38400 Baud schicken? (nur mit freigegebenen Schreibtests klärbar)
 8. Stromaufnahme bei 36 V (Relais, Sicherung)
 
 Am Gerät messen (ohne Umbau):
@@ -322,6 +310,10 @@ Am Gerät messen (ohne Umbau):
 
 Stufe 2:
 11. Auswahl und Versorgung des isolierten RS232-Wandlers am ESP32
+
+Weitere:
+12. DIP S1: bedeutet „unten“ = OFF? Dann 25 ms Impulsfilter statt 3 ms (V, aus 1600 Impulse/U abgeleitet)
+13. ~~Option C (Fahren über Modbus)~~ -> gestrichen, Entscheidung für PUL/DIR
 
 ---
 
@@ -338,24 +330,19 @@ bleibt Rückfallebene. Kein Fahren über PUL/DIR, bis die Ausgangsstufe freigege
 5. ENA-Eingangsstrom bei **ausgeschaltetem** Treiber mit 5 V und Multimeter (mA) messen -> innerer
    Widerstand (Fragen 1–2)
 
-**B. Entscheidung: wie wird gefahren?**
-6. Option C (Modbus-Fahrfunktion) prüfen, weil sie ohne neue Hardware auskommt: Testskript mit eng
-   begrenzten Schreibzugriffen (nur Parameter 20–29, nie 33/34, vorher Backup), kleine Wege, langsam,
-   unter Aufsicht. Frage: übernimmt der Treiber neue Ziele flüssig während der Fahrt? (Frage 13)
-   **Nur nach ausdrücklicher Freigabe.**
-7. Danach entscheiden: Option C (nur RS232) oder PUL/DIR mit Ausgangsstufe (Variante A/B).
+**B. Ausgangsstufe PUL/DIR/ENA (Entscheidung PUL/DIR steht)**
+6. Nach Messung A5 die Ausgangsstufe auslegen (Variante A oder B, Fragen 3 und 5), Schaltung freigeben,
+   erst dann Bauteile kaufen.
 
-**C. Nur falls PUL/DIR:** Ausgangsstufe dimensionieren (Fragen 3, 5), Schaltung freigeben, dann Bauteile kaufen.
+**C. Aufbau (erst nach B)**
+7. Isolierter RS232-Wandler am ESP32 (Stufe 2) auswählen (Frage 11)
+8. Not-Aus mit Leistungstrennung 36 V (Relais/Schütz, Sicherung; Frage 8)
+9. Lichtschranke getrennt an den ESP32 (nach A3/A4)
 
-**D. Aufbau (erst nach B/C)**
-8. Isolierter RS232-Wandler am ESP32 (Stufe 2) auswählen (Frage 11)
-9. Not-Aus mit Leistungstrennung 36 V (Relais/Schütz, Sicherung; Frage 8)
-10. Lichtschranke getrennt an den ESP32 (nach A3/A4)
-
-**E. Software**
-11. ESP32-Firmware: Zustandsmaschine, absolute Position, Endlagen, Referenzfahrt, Watchdog, TCode über USB
+**D. Software**
+10. ESP32-Firmware: Zustandsmaschine, absolute Position, Endlagen, Referenzfahrt, Watchdog, TCode über USB
     (kann vorab mit gesperrten Ausgängen entwickelt und am PC getestet werden)
-12. Anbindung an die App über TCode (vorhanden), Tests mit kleinen Wegen, dann schrittweise schneller
+11. Anbindung an die App über TCode (vorhanden), Tests mit kleinen Wegen, dann schrittweise schneller
 
 ---
 
@@ -469,3 +456,5 @@ Endschalter-Abschnitt, Referenzfahrt und Zustände.
 14. Kein Home-Eingang am Treiber (H). DIP-Bedeutung ergänzt; S1 = OFF -> 25 ms Filter (V).
 15. Option C (Fahren über die interne Modbus-Fahrfunktion) als ungetestete Alternative dokumentiert.
 16. Arbeitsplan (Abschnitt 6) ergänzt.
+17. Entscheidung für PUL/DIR; Option C (Modbus-Fahrfunktion) gestrichen, Modbus bleibt nur lesend;
+    Arbeitsplan angepasst.
