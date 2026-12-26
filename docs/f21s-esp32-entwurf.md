@@ -3,7 +3,7 @@
 Stand: 28.11.2026, überarbeitet nach technischer Prüfung (siehe [Änderungsprotokoll](#änderungsprotokoll)) ·
 Status: **Entwurf, nichts davon ist gebaut oder getestet. Die Signal-Ausgangsstufe ist NICHT freigegeben.**
 
-Kennzeichnung: **(H)** Herstellerangabe (aus unseren Unterlagen, Datenblatt liegt Claude nicht vor) ·
+Kennzeichnung: **(H)** Herstellerangabe (JSS57P2N Instruction manual, 10 Seiten, liegt jetzt vor) ·
 **(G)** gemessen/getestet · **(V)** Vermutung · **prüfen** = im JSS57P2N-Datenblatt bzw. am Gerät klären.
 
 Vorgaben: keine Motorbewegung über PUL/DIR, kein Umbau, bestehende Funktionen bleiben. Die
@@ -19,7 +19,7 @@ Grundlagen aus den Messungen: [Abschnitt „Messergebnisse“](#messergebnisse-g
 | Weg | Stand | Bewertung |
 |---|---|---|
 | Originalplatine per Bluetooth, Register 0x54 | (G) 0 -> 1 bei Ankunft unten; ca. 135 ms pro Abfrage | geht heute ohne Umbau, aber langsam: Vergleich, nicht für Referenzfahrt. 0x54 gehört zur **XHZY-40-Platine**, nicht zum Motor. |
-| JMC-Treiber per RS232 | (G) in Input 0x00..0x07 nichts Sensor-artiges; (G) am Motor nur PUL/DIR/ENA und RS232 bekannt | **kein Endschalter-Eingang bekannt.** prüfen: Home-/Referenzeingang laut Datenblatt? |
+| JMC-Treiber per RS232 | (G) in Input 0x00..0x07 nichts Sensor-artiges; (H) Steuerklemme hat nur PUL, DIR, ENA, PEND, ALM | **kein Endschalter-Eingang** (laut Handbuch keiner vorhanden) |
 | separater Eingang am ESP32 | (V) Gabellichtschranke an 3-poliger Klemme (−, Signal, +) der Platine | **empfohlen:** Sensorsignal über Optokoppler einlesen |
 
 ### Bisherige Messungen an der Lichtschranke (XHZY-40-Platine eingeschaltet, nichts umgeklemmt)
@@ -103,6 +103,11 @@ Stufe 1 (zuerst)                                Stufe 2 (später)
   den Encoder autonom (greift auch, wenn PC oder USB ausfallen). Voraussetzung für Normalbetrieb.
 - App-Anbindung: TCode über USB (z. B. `L0500I200`), in der App schon vorhanden (Gerät-Fenster, Art „TCode“). ESP32 rechnet `L0` 0..9999 auf 2..138 mm um.
 
+**Entscheidung:** gefahren wird über **PUL/DIR** (ESP32 erzeugt die Impulse, kann jederzeit umkehren
+und Hübe ändern). Die interne Modbus-Fahrfunktion des Treibers (Parameter 20–29, „Option C“) wird
+**nicht** verfolgt: sie plant jede Fahrt als feste Rampe, ein neues Ziel mitten in der Fahrt ist laut
+Handbuch nicht vorgesehen, und sie bräuchte Schreibzugriffe. Modbus bleibt **nur lesend** zur Überwachung.
+
 ### Pinbelegung ESP32-WROOM-32 (38 Pins)
 
 Vermeidet Strapping-Pins (0, 2, 5, 12, 15) und Pins mit Boot-Signalen (1, 3, 14).
@@ -111,7 +116,7 @@ Vermeidet Strapping-Pins (0, 2, 5, 12, 15) und Pins mit Boot-Signalen (1, 3, 14)
 |---|---|---|---|
 | PUL | 26 | Ausgang | über Ausgangsstufe (noch offen, siehe unten) |
 | DIR | 27 | Ausgang | über Ausgangsstufe |
-| ENA | 33 | Ausgang | über Ausgangsstufe; **prüfen:** Polarität (welcher Pegel sperrt den Motor) |
+| ENA | 33 | Ausgang | über Ausgangsstufe; Polarität siehe unten (Parameter 14 = 1: **Strom durch ENA sperrt den Motor**) |
 | Freigabe Ausgangsstufe | 32 | Ausgang | sperrt die Ausgangsstufe, bis die Firmware bereit ist (siehe „Sicherer Startzustand“) |
 | ALM (optional) | 34 | Eingang | nur Eingang, Pull-up 10 kΩ an 3,3 V; nur falls am Motor vorhanden |
 | PEND (optional) | 35 | Eingang | wie ALM |
@@ -120,19 +125,33 @@ Vermeidet Strapping-Pins (0, 2, 5, 12, 15) und Pins mit Boot-Signalen (1, 3, 14)
 | UART2 RX/TX | 16/17 | – | nur Stufe 2, zum isolierten RS232-Wandler |
 | USB | UART0 (CP2102) | – | TCode/Status zum PC |
 
-ALM/PEND sind **optional**: am konkreten Motor bisher **nicht gefunden** (nur PUL/DIR/ENA, RS232).
-Sie werden erst eingeplant, wenn ihre Verfügbarkeit am Motor bestätigt ist; bis dahin ersetzen
-Modbus-Status (Stufe 2) und Encoder-Check sie nicht vollständig, weil der Status (0x00) laut Messung
-keine zuverlässige Anzeige ist.
+ALM/PEND: **laut Handbuch vorhanden** (H) – Steuerklemme Pin 7/8 PEND+/−, Pin 9/10 ALM+/−, beide
+Ausgänge mit offenem Kollektor (Optokoppler). Polarität laut Parameter 15/19 (gelesen 0): Alarm bzw.
+„Position erreicht“ = Optokoppler leitet. Am **konkreten Motor bisher nicht gesehen** (nur PUL/DIR/ENA
+beachtet) -> **prüfen, ob die Klemme 10 Pins hat.** Bis dahin bleiben sie optional; Modbus-Status
+(0x00) ersetzt sie nicht, weil er laut Messung keine zuverlässige Anzeige ist.
+
+**ENA-Polarität (H + G):** Parameter 14 „Enable level polarity“, gelesen **1**. Laut Handbuch bedeutet
+1: Freigabe gilt, wenn der ENA-Optokoppler **nicht** leitet. Passt zur Beobachtung (G): ENA ist
+unbeschaltet und der Motor läuft. Folgen:
+- Motor sperren = Strom durch ENA (10 mA) schicken.
+- **Fällt die Ansteuerung aus (ESP32 aus, Leitung ab), bleibt der Motor freigegeben.** ENA ist damit
+  kein sicherer Abschaltweg; der Not-Aus über das Trennen der 36 V bleibt Pflicht.
+- Parameter 14 auf 0 zu stellen würde das umkehren (Freigabe nur bei Strom), wäre ein Schreibzugriff
+  und ändert das Verhalten der Originalplatine-Verkabelung -> nur nach eigener Entscheidung.
 
 ### Ausgangsstufe PUL/DIR/ENA – **nicht freigegeben**
 
-Herstellerangabe (H): Eingangsstrom der Steuereingänge **10–16 mA, empfohlen 10 mA**; Eingänge für
-5–24 V. **Die verfügbare JSS57P-Unterlage zeigt die interne Eingangsschaltung nicht eindeutig genug**,
-um Strom und Vorwiderstand bei 5 V abschließend zu dimensionieren (z. B. ob und welcher Widerstand
-intern vor der Optokoppler-LED liegt). **Schaltbilder anderer JMC-Baureihen werden nicht ungeprüft
-übernommen.** Bevor eine Ausgangsstufe festgelegt wird, muss die Eingangsschaltung geklärt sein
-(Datenblatt/Hersteller oder vorsichtige Messung, siehe offene Fragen).
+Herstellerangaben (H, Handbuch): Logikeingangsstrom **„10 mA, 7–16 mA, empfohlen 10 mA“**; Steuereingänge
+„Support 5–24 V“; Pulsfrequenz 0–200 kHz. **Die interne Eingangsschaltung ist damit nicht eindeutig
+geklärt:** Das einzige Schaltbild im Handbuch („Typical wiring diagram“) zeigt einen internen Widerstand R
+vor jeder Optokoppler-LED, ist aber mit **„iSS57-20“** beschriftet, also einer anderen Baureihe. Es wird
+**nicht ungeprüft übernommen**; ein Widerstandswert ist nicht angegeben. Mindestpulsbreite und
+DIR-Vorlaufzeit nennt das Handbuch nicht.
+
+Sichere Messung zur Klärung (Vorschlag, ohne Bewegung): **Treiber ausgeschaltet**, am freien
+ENA-Eingang 5 V über ein Multimeter (mA) in Reihe anlegen -> Strom I; daraus innerer Widerstand ≈
+(5 V − ca. 1,2 V) / I. Die Eingangsseite ist vom Leistungsteil getrennt, ohne Versorgung bewegt sich nichts.
 
 **Variante A – Logikpuffer 74AHCT125 (bisheriger Vorschlag, nicht freigegeben)**
 
@@ -164,7 +183,9 @@ definierter Strom über den Vorwiderstand. Zu klären vor einer Festlegung:
 - Die Ausgangsstufe ist beim Einschalten und während des Bootens **gesperrt**:
   - Variante A: `/OE` über Pull-up auf „gesperrt“, Freigabe nur durch GPIO32 nach erfolgreichem Start
   - Variante B: Pull-downs an Basis/Gate, sodass kein Strom fließt, solange der ESP32 nicht aktiv treibt
-- ENA so beschalten, dass „Motor gesperrt“ der Ruhezustand ist (Polarität **prüfen**)
+- ENA: bei Parameter 14 = 1 bedeutet „kein Strom“ = Motor **frei**. Ein gesperrter Ruhezustand ist mit
+  ENA allein also **nicht** erreichbar, solange die Ausgangsstufe aus ist (siehe ENA-Polarität oben);
+  sicherer Halt beim Start kommt dann nur über „keine Impulse“ plus Not-Aus/Leistungstrennung.
 - Freigabe erst, wenn Firmware läuft, Not-Aus frei ist und die Referenzfahrt beginnt
 
 **Übrige Eingänge (unverändert, langsame Signale)**
@@ -210,7 +231,7 @@ definierter Strom über den Vorwiderstand. Zu klären vor einer Festlegung:
 | Verbindungsabbruch PC | während einer Fahrt keine Befehle mehr: abbremsen (Rampe), stehen bleiben; Port zu/USB weg: Stopp, nach 2 s ENA aus. Videopause (keine Befehle, Stillstand) ist **kein** Fehler. |
 | Encoder-/Modbus-Fehler (Stufe 2; in Stufe 1 nur am PC) | keine Antwort > 100 ms, CRC-Fehler in Folge, Sprung > halbe Umdrehung: Position **unsicher** -> Stopp, ENA aus, Referenzfahrt nötig |
 | Unerwartete Bewegung (Stufe 2; in Stufe 1 nur am PC) | Encoder > 1 mm ohne Impulse, gegen Fahrtrichtung, oder Soll/Ist > 2 mm -> Fehler, Stopp, ENA aus |
-| ALM (optional, falls vorhanden) | sofort Impulse stopp, ENA aus, Fehler |
+| ALM (laut Handbuch vorhanden, am Motor prüfen) | sofort Impulse stopp, ENA sperren, Fehler. Hinweis: Schleppfehler-Alarm erst ab Parameter 10 = 4000 Zählschritte (= 100 mm), also viel zu spät als alleinige Überwachung |
 | ESP32 hängt / bootet | Hardware-Watchdog; Ausgangsstufe ist beim Einschalten und Booten gesperrt (siehe „Sicherer Startzustand“); nach Neustart ENA gesperrt, Referenzfahrt nötig |
 
 ### Ablauf Referenzfahrt
@@ -274,10 +295,11 @@ Ausgangsstufe und Eingänge des JSS57P2N:
 2. Damit: benötigter Vorwiderstand für 10 mA bei 5 V (oder höherer Spannung)
 3. Garantierte Ausgangsbelastbarkeit des konkret verwendeten 74AHCT125 bei 10–16 mA je Ausgang
    (Variante A) bzw. Transistortyp, Schaltgeschwindigkeit, Widerstände (Variante B)
-4. ENA-Polarität: welcher Zustand sperrt den Motor?
-5. Mindestpulsbreite und DIR-Vorlaufzeit vor PUL
-6. ALM/PEND am konkreten Motor vorhanden? Ausgangsart (offener Kollektor?), Bezugspotential
-7. Home-/Referenzeingang am Treiber vorhanden?
+4. ~~ENA-Polarität~~ -> geklärt: Parameter 14 = 1, Strom durch ENA sperrt (H + G)
+5. Mindestpulsbreite und DIR-Vorlaufzeit vor PUL (im Handbuch nicht angegeben)
+6. ALM/PEND laut Handbuch vorhanden (offener Kollektor): am konkreten Motor vorhanden/beschaltet?
+   Bezugspotential und maximaler Strom/Spannung der Ausgänge (nicht angegeben)
+7. ~~Home-/Referenzeingang~~ -> laut Handbuch keiner (H)
 8. Stromaufnahme bei 36 V (Relais, Sicherung)
 
 Am Gerät messen (ohne Umbau):
@@ -288,6 +310,39 @@ Am Gerät messen (ohne Umbau):
 
 Stufe 2:
 11. Auswahl und Versorgung des isolierten RS232-Wandlers am ESP32
+
+Weitere:
+12. DIP S1: bedeutet „unten“ = OFF? Dann 25 ms Impulsfilter statt 3 ms (V, aus 1600 Impulse/U abgeleitet)
+13. ~~Option C (Fahren über Modbus)~~ -> gestrichen, Entscheidung für PUL/DIR
+
+---
+
+## 6. Arbeitsplan (Reihenfolge)
+
+Grundsatz: erst messen und klären, dann entscheiden, erst dann kaufen und bauen. Bluetooth-Steuerung
+bleibt Rückfallebene. Kein Fahren über PUL/DIR, bis die Ausgangsstufe freigegeben ist.
+
+**A. Messen am Gerät (ohne Umbau, ohne Schreibzugriffe)**
+1. Steuerklemme des Motors ansehen: 10 Pins? PEND/ALM beschaltet? (Frage 6)
+2. DIP-Schalter: bedeutet „oben“ = ON? (Beschriftung/Foto) (Frage 12)
+3. Lichtschranke: Spannung an Schwarz bei Bluetooth-Position 0 und 150 -> welcher Zustand ist „unten“? (Frage 9)
+4. Lichtschranke: Abstand Schaltpunkt über unterem Anschlag -> S_max (Frage 10)
+5. ENA-Eingangsstrom bei **ausgeschaltetem** Treiber mit 5 V und Multimeter (mA) messen -> innerer
+   Widerstand (Fragen 1–2)
+
+**B. Ausgangsstufe PUL/DIR/ENA (Entscheidung PUL/DIR steht)**
+6. Nach Messung A5 die Ausgangsstufe auslegen (Variante A oder B, Fragen 3 und 5), Schaltung freigeben,
+   erst dann Bauteile kaufen.
+
+**C. Aufbau (erst nach B)**
+7. Isolierter RS232-Wandler am ESP32 (Stufe 2) auswählen (Frage 11)
+8. Not-Aus mit Leistungstrennung 36 V (Relais/Schütz, Sicherung; Frage 8)
+9. Lichtschranke getrennt an den ESP32 (nach A3/A4)
+
+**D. Software**
+10. ESP32-Firmware: Zustandsmaschine, absolute Position, Endlagen, Referenzfahrt, Watchdog, TCode über USB
+    (kann vorab mit gesperrten Ausgängen entwickelt und am PC getestet werden)
+11. Anbindung an die App über TCode (vorhanden), Tests mit kleinen Wegen, dann schrittweise schneller
 
 ---
 
@@ -305,8 +360,45 @@ Input-Register (Funktion 04), nur 0x00..0x07 echt:
 | 0x03 / 0x04 | Ist-/Soll-Winkel 0..3999 innerhalb einer Umdrehung (V, gut gestützt) |
 | 0x05 / 0x06 / 0x07 | 2999 (unklar) / 36 (V: Versorgung) / 1600 (V: Impulse/U) |
 
-Holding-Register 0x00..0x22 sind Einstellungen (ändern sich nicht); 0x1E/0x1F sind **nicht**
-„Parameter 30/31 absolute Position“ der Anleitung.
+Holding-Register 0x00..0x22 = **Parameter 0..34 des Handbuchs, 1:1** (H + G: alle gelesenen Werte
+entsprechen der Tabelle):
+
+| Reg | Parameter (H) | gelesen (G) | Bedeutung |
+|---|---|---|---|
+| 0 | Treibermodell (nur lesen) | 57 | |
+| 1 | 0 Open Loop / 1 Closed Loop | 1 | Closed Loop |
+| 2 | Motortyp | 0 | |
+| 3 / 4 | Stromregler Kp / Ki (nur lesen) | 1000 / 200 | |
+| 5 / 6 / 7 | Lageregler Kp / Drehzahlregler Kp / Ki | 300 / 400 / 80 | Standard |
+| 8 | Impulse/U der Standard-DIP-Stellung | 400 | |
+| 9 | Encoderauflösung (1000 Linien × 4) | 4000 | |
+| 10 | Schleppfehler-Alarmschwelle (Encoder-Zählschritte) | **4000** | Standard 1000; hier 1 Umdrehung = 100 mm |
+| 11 / 12 | Haltestrom Open Loop / Spitzenstrom Closed Loop (×100 mA) | 30 / 60 | 3 A / 6 A |
+| 13 | Impulsfilter (×50 µs), wirksam bei DIP S1 = ON | 60 | 3 ms |
+| 14 | ENA-Polarität | 1 | Strom durch ENA sperrt |
+| 15 | ALM-Polarität | 0 | Alarm = Optokoppler leitet |
+| 16 / 17 | Impulsmodus (0 = PUL/DIR) / wirksame Flanke | 0 / 0 | |
+| 18 / 19 | PEND-Funktion (0 = Position erreicht) / PEND-Polarität | 0 / 0 | |
+| 20–21 | Beschleunigung interne Fahrfunktion (Impulse/s², 32 Bit) | 6400 | |
+| 22–23 | Bremsen interne Fahrfunktion (Impulse/s², 32 Bit) | 6400 | |
+| 24–25 | Höchsttempo interne Fahrfunktion (Impulse/s, 32 Bit, vorzeichenbehaftet) | 1600 | |
+| 26–27 | Zielweg interne Fahrfunktion (Impulse, 32 Bit, vorzeichenbehaftet) | 3200 | |
+| 28 | Fahrbefehl: 1 Position, 2 Dauerlauf, 3 abbremsen, 4 sofort stopp | 0 | |
+| 29 | Positionsmodus: 0 inkrementell, 1 absolut (Nullpunkt = Einschalten) | 0 | |
+| 30–31 | **Absolute Position** (Impulse, nur lesen) | 0 | zählt nur die **interne** Fahrfunktion |
+| 32 | interner Impulsstatus (nur lesen) | 1 | |
+| 33 | **Parameter ins EEPROM speichern** | 0 | **nie beschreiben** |
+| 34 | **Werkseinstellung** | 0 | **nie beschreiben** |
+
+**Korrektur:** 0x1E/0x1F **sind** „Parameter 30/31 absolute Position“. Sie bleiben 0, weil sie laut
+Handbuch nur die Impulse der internen Fahrfunktion (Parameter 28) zählen, nicht die PUL-Impulse der
+Originalplatine.
+
+DIP-Schalter (H, Handbuch): SW1 Impulsfilter (ON = 3 ms bzw. Parameter 13, OFF = 25 ms), SW2 Drehrichtung
+(ON = CW), SW3..SW6 Impulse/U. Eure Stellung (S1 unten, S2 oben, S3 oben, S4 unten, S5 oben, S6 oben)
+ergibt genau dann 1600 Impulse/U (SW3 on, SW4 off, SW5 on, SW6 on), wenn **„oben“ = ON** ist (V). Dann
+gilt **SW1 = OFF -> 25 ms Impulsfilter**: glättet die Bewegung und verzögert sie um etwa 25 ms (Teil des
+in der App eingestellten Zeitversatzes).
 
 Mechanik (G): voller Hub 140 mm (Lineal) = 5600 Encoder-Zählschritte = 1,4 Umdrehungen = 2240 Impulse;
 40 Zählschritte/mm, 16 Impulse/mm, 1 Umdrehung = 100 mm. Hin und zurück ohne Schrittverlust.
@@ -350,3 +442,19 @@ Endschalter-Abschnitt, Referenzfahrt und Zustände.
 9. Lichtschranke: vorhandene Messwerte (Rot 1,2146 V; Schwarz 4,97 V unterbrochen / 0,1685 V frei;
    Gelb/Grün Masse) ergänzt; Deutung als nackte Gabellichtschranke mit Beschaltung auf der Platine
    (Vermutung); Annahme „Sensorversorgung 5/12/24 V“ entfernt; offene Fragen 9 und 10 angepasst.
+
+**Abgleich mit dem JSS57P2N-Handbuch (Instruction manual, 10 Seiten)**
+10. Holding-Register 0x00..0x22 als Parameter 0..34 des Handbuchs bestätigt (alle gelesenen Werte passen);
+    Tabelle mit Bedeutung ergänzt. Korrektur: 0x1E/0x1F sind Parameter 30/31 „absolute Position“, zählen
+    aber nur die interne Fahrfunktion.
+11. ENA-Polarität geklärt: Parameter 14 = 1, Strom durch ENA sperrt; Folge: Ausfall der Ansteuerung lässt
+    den Motor freigegeben -> Leistungstrennung bleibt Pflicht; Startzustand-Text angepasst.
+12. ALM/PEND laut Handbuch vorhanden (offener Kollektor, Polarität Parameter 15/19); am Motor prüfen.
+    Schleppfehler-Alarm erst ab 4000 Zählschritten (Parameter 10).
+13. Eingangsangaben aus dem Handbuch übernommen (10 mA, 7–16 mA, 5–24 V); Schaltbild als „iSS57-20“
+    gekennzeichnet und nicht übernommen; sichere Strommessung am ENA bei ausgeschaltetem Treiber vorgeschlagen.
+14. Kein Home-Eingang am Treiber (H). DIP-Bedeutung ergänzt; S1 = OFF -> 25 ms Filter (V).
+15. Option C (Fahren über die interne Modbus-Fahrfunktion) als ungetestete Alternative dokumentiert.
+16. Arbeitsplan (Abschnitt 6) ergänzt.
+17. Entscheidung für PUL/DIR; Option C (Modbus-Fahrfunktion) gestrichen, Modbus bleibt nur lesend;
+    Arbeitsplan angepasst.
